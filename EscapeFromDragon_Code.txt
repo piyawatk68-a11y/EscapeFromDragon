@@ -1,0 +1,894 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>EscapeFromDragon_Project </title>
+<style>
+body {
+    margin: 0;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    align-items: center;
+    height: 100vh;
+    background-color: #121212;
+    font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+    overflow: hidden;
+    transition: background-color 1s ease;
+}
+canvas {
+    box-shadow: 0 0 30px rgba(0,0,0,0.7);
+    border: 2px solid #333;
+    border-radius: 8px;
+}
+#instructions {
+    margin-bottom: 10px;
+    color: #ccc;
+    text-align: center;
+}
+#levelBadge {
+    display: inline-block;
+    margin-top: 6px;
+    padding: 4px 14px;
+    border-radius: 12px;
+    font-weight: bold;
+    font-size: 14px;
+    transition: background-color 0.5s ease,color 0.5s ease;
+}
+</style>
+</head>
+<body>
+<div id="instructions">
+<h2>EscapeFromDragon_Project</h2>
+<p>Spacebar หรือ คลิกหน้าจอ ==> เพื่อสลับแรงโน้มถ่วง <==</p>
+<span id="levelBadge">ระดับ 1: นิ่มๆ</span>
+</div>
+<canvas id="gameCanvas" width="1300" height="400"></canvas>
+<script>
+const canvas=document.getElementById("gameCanvas");
+const ctx=canvas.getContext("2d");
+const levelBadge=document.getElementById("levelBadge");
+
+let isGameOver=false;
+let isGameWon=false;
+let gameEndTime=0;
+const RESTART_DELAY=2000;
+const WIN_SCORE=750;
+let score=0;
+let frameCount=0;
+
+const EXIT_START_SCORE=700;
+let exitX=canvas.width+50;
+const EXIT_WIDTH=260;
+let exitGlow=0;
+
+const FLASH_DURATION=1200;
+let winFlashStart=0;
+let winFlashActive=false;
+let victorySoundPlayed=false;
+
+let audioCtx=null;
+let exitSoundPlayed=false;
+
+const LEVELS=[
+    {
+        minScore:0,
+        speed:5,
+        bg:'#121212',
+        canvasBg:'#1e1e24',
+        label:'นิ่มๆ',
+        badgeBg:'#333',
+        badgeColor:'#00d2ff'
+    },
+    {
+        minScore:200,
+        speed:7,
+        bg:'#3a3300',
+        canvasBg:'#4a4200',
+        label:'เริ่มไม่นิ่ม',
+        badgeBg:'#e6c200',
+        badgeColor:'#1e1e24'
+    },
+    {
+        minScore:500,
+        speed:10,
+        bg:'#3a0000',
+        canvasBg:'#4a0d0d',
+        label:'let pray',
+        badgeBg:'#e63b00',
+        badgeColor:'#fff'
+    }
+];
+
+let currentLevelIndex=0;
+
+function getCurrentLevel(){
+    let idx=0;
+    for(let i=0;i<LEVELS.length;i++){
+        if(score>=LEVELS[i].minScore){
+            idx=i;
+        }
+    }
+    return idx;
+}
+
+function applyLevelVisuals(idx){
+    const level=LEVELS[idx];
+    document.body.style.backgroundColor=level.bg;
+    levelBadge.textContent=level.label;
+    levelBadge.style.backgroundColor=level.badgeBg;
+    levelBadge.style.color=level.badgeColor;
+}
+
+const player={
+    x:100,
+    y:200,
+    width:30,
+    height:30,
+    dy:0,
+    gravity:0.8,
+    color:'#00d2ff',
+    isFlipped:false
+};
+
+let obstacles=[];
+
+const dragon={
+    y:200,
+    baseX:-70
+};
+
+/* =========================================================
+   SOUND SYSTEM
+========================================================= */
+
+function initAudio(){
+    if(!audioCtx){
+        audioCtx=new(window.AudioContext||window.webkitAudioContext)();
+    }
+    if(audioCtx.state==="suspended"){
+        audioCtx.resume();
+    }
+}
+
+function playTone(frequency,duration,volume=0.1,type="sine",endFrequency=null){
+    if(!audioCtx)return;
+    const now=audioCtx.currentTime;
+    const osc=audioCtx.createOscillator();
+    const gain=audioCtx.createGain();
+    osc.type=type;
+    osc.frequency.setValueAtTime(frequency,now);
+    if(endFrequency!==null){
+        osc.frequency.exponentialRampToValueAtTime(Math.max(endFrequency,1),now+duration);
+    }
+    gain.gain.setValueAtTime(0.0001,now);
+    gain.gain.exponentialRampToValueAtTime(volume,now+0.01);
+    gain.gain.exponentialRampToValueAtTime(0.0001,now+duration);
+    osc.connect(gain);
+    gain.connect(audioCtx.destination);
+    osc.start(now);
+    osc.stop(now+duration);
+}
+
+function playGravitySound(flipped){
+    if(!audioCtx)return;
+    if(flipped){
+        playTone(180,0.18,0.12,"sawtooth",650);
+    }else{
+        playTone(650,0.18,0.12,"sawtooth",180);
+    }
+}
+
+function playExitSound(){
+    if(!audioCtx)return;
+    playTone(180,1.2,0.08,"sine",1000);
+    setTimeout(()=>{
+        playTone(400,0.8,0.06,"sine",1600);
+    },300);
+}
+
+function playFlashSound(){
+    if(!audioCtx)return;
+    playTone(90,0.5,0.25,"sawtooth",35);
+    setTimeout(()=>{
+        playTone(300,0.8,0.12,"sine",1800);
+    },50);
+}
+
+function playVictorySound(){
+    if(!audioCtx)return;
+    const notes=[
+        {f:523,t:0},
+        {f:659,t:180},
+        {f:784,t:360},
+        {f:1046,t:560}
+    ];
+    notes.forEach(note=>{
+        setTimeout(()=>{
+            playTone(note.f,0.45,0.12,"triangle");
+        },note.t);
+    });
+}
+
+/* =========================================================
+   INIT GAME
+========================================================= */
+
+function initGame(){
+    player.y=canvas.height/2;
+    player.dy=0;
+    player.gravity=0.8;
+    player.isFlipped=false;
+    obstacles=[];
+    score=0;
+    frameCount=0;
+    currentLevelIndex=0;
+    dragon.y=canvas.height/2;
+    exitX=canvas.width+50;
+    exitGlow=0;
+    exitSoundPlayed=false;
+    winFlashActive=false;
+    winFlashStart=0;
+    victorySoundPlayed=false;
+    isGameOver=false;
+    isGameWon=false;
+    applyLevelVisuals(currentLevelIndex);
+}
+
+/* =========================================================
+   INPUT
+========================================================= */
+
+function switchGravity(){
+    initAudio();
+    if(isGameOver){
+        if(Date.now()-gameEndTime<RESTART_DELAY){
+            return;
+        }
+        initGame();
+        return;
+    }
+    player.isFlipped=!player.isFlipped;
+    player.gravity=player.isFlipped?-0.8:0.8;
+    playGravitySound(player.isFlipped);
+}
+
+window.addEventListener("keydown",e=>{
+    if(e.code==="Space"){
+        e.preventDefault();
+        switchGravity();
+    }
+});
+
+window.addEventListener("mousedown",switchGravity);
+
+window.addEventListener("touchstart",e=>{
+    e.preventDefault();
+    switchGravity();
+},{passive:false});
+
+/* =========================================================
+   WIN SEQUENCE
+========================================================= */
+
+function startWinSequence(){
+    if(winFlashActive||isGameWon)return;
+    isGameOver=true;
+    isGameWon=true;
+    gameEndTime=Date.now();
+    winFlashStart=Date.now();
+    winFlashActive=true;
+    playFlashSound();
+}
+
+/* =========================================================
+   UPDATE
+========================================================= */
+
+function update(){
+    if(isGameOver)return;
+    frameCount++;
+    score+=0.1;
+
+    const isExitMode=score>=EXIT_START_SCORE;
+
+    if(isExitMode){
+        if(!exitSoundPlayed){
+            exitSoundPlayed=true;
+            playExitSound();
+        }
+        if(exitX>canvas.width-EXIT_WIDTH){
+            exitX-=3;
+        }
+    }
+
+    if(!isExitMode&&frameCount%70===0){
+        const isTop=Math.random()<0.5;
+        const obsWidth=30+Math.random()*20;
+        const obsHeight=40+Math.random()*50;
+        obstacles.push({
+            x:canvas.width,
+            y:isTop?0:canvas.height-obsHeight,
+            width:obsWidth,
+            height:obsHeight,
+            isTop:isTop,
+            seed:Math.random()
+        });
+    }
+
+    const newLevelIndex=getCurrentLevel();
+
+    if(newLevelIndex!==currentLevelIndex){
+        currentLevelIndex=newLevelIndex;
+        applyLevelVisuals(currentLevelIndex);
+    }
+
+    const gameSpeed=LEVELS[currentLevelIndex].speed;
+
+    dragon.y+=(player.y-dragon.y)*0.04;
+
+    player.dy+=player.gravity;
+    player.y+=player.dy;
+
+    if(player.y+player.height>=canvas.height){
+        player.y=canvas.height-player.height;
+        player.dy=0;
+    }
+
+    if(player.y<=0){
+        player.y=0;
+        player.dy=0;
+    }
+
+    for(let i=obstacles.length-1;i>=0;i--){
+        const obs=obstacles[i];
+        obs.x-=gameSpeed;
+
+        if(
+            player.x<obs.x+obs.width&&
+            player.x+player.width>obs.x&&
+            player.y<obs.y+obs.height&&
+            player.y+player.height>obs.y
+        ){
+            isGameOver=true;
+            isGameWon=false;
+            gameEndTime=Date.now();
+        }
+
+        if(obs.x+obs.width<0){
+            obstacles.splice(i,1);
+        }
+    }
+
+    if(isExitMode){
+        if(
+            player.x+player.width>exitX&&
+            score>=WIN_SCORE
+        ){
+            startWinSequence();
+        }
+    }
+
+    if(score>=WIN_SCORE&&!isGameOver){
+        startWinSequence();
+    }
+}
+
+/* =========================================================
+   DRAW KNIGHT
+========================================================= */
+
+function drawKnight(p){
+    const{x,y,width:w,height:h}=p;
+    ctx.save();
+    ctx.shadowBlur=12;
+    ctx.shadowColor='#00d2ff';
+    ctx.fillStyle='#8a97a8';
+    ctx.fillRect(x,y,w,h);
+    ctx.fillStyle='#5b6675';
+    ctx.fillRect(x-2,y-4,w+4,6);
+    ctx.fillStyle='#c81e3a';
+    ctx.fillRect(x+w/2-2,y-11,4,8);
+    ctx.shadowBlur=0;
+    ctx.fillStyle='#1a1a1a';
+    ctx.fillRect(x+4,y+h/2-4,w-8,7);
+    ctx.fillStyle='#00e5ff';
+    ctx.shadowBlur=6;
+    ctx.shadowColor='#00e5ff';
+    ctx.fillRect(x+8,y+h/2-2,3,3);
+    ctx.fillRect(x+w-11,y+h/2-2,3,3);
+    ctx.shadowBlur=0;
+    ctx.strokeStyle='#5b6675';
+    ctx.lineWidth=2;
+    ctx.beginPath();
+    ctx.moveTo(x+w/2,y-4);
+    ctx.lineTo(x+w/2,y+h/2-4);
+    ctx.stroke();
+    ctx.restore();
+}
+
+/* =========================================================
+   STALACTITE
+========================================================= */
+
+function drawStalactite(obs){
+    const{x,y,width:w,height:h,seed}=obs;
+    const bumps=2+Math.floor(seed*3);
+    ctx.save();
+    ctx.fillStyle='#7d6b55';
+    ctx.beginPath();
+    ctx.moveTo(x,y);
+    for(let i=1;i<=bumps;i++){
+        const t=i/(bumps+1);
+        const wiggle=(Math.sin((seed+i)*12.9)*0.5+0.5)*(w*0.15);
+        ctx.lineTo(x+w*t+wiggle,y+h*t*0.5);
+    }
+    ctx.lineTo(x+w,y);
+    ctx.lineTo(x+w/2,y+h);
+    ctx.closePath();
+    ctx.fill();
+    ctx.strokeStyle='#4d4030';
+    ctx.lineWidth=1;
+    ctx.stroke();
+    ctx.restore();
+}
+
+/* =========================================================
+   CAVE MONSTER
+========================================================= */
+
+function drawCaveMonster(obs){
+    const{x,y,width:w,height:h,seed}=obs;
+    const cx=x+w/2;
+    ctx.save();
+    ctx.fillStyle='#4b2e63';
+    ctx.beginPath();
+    ctx.moveTo(x,y+h);
+    ctx.lineTo(x,y+h*0.25);
+    ctx.quadraticCurveTo(cx,y-h*0.1,x+w,y+h*0.25);
+    ctx.lineTo(x+w,y+h);
+    ctx.closePath();
+    ctx.fill();
+    ctx.fillStyle='#7a3fa0';
+    for(let i=0;i<3;i++){
+        const t=(i+1)/4;
+        const sx=x+w*t;
+        const sy=y+h*0.22+Math.sin((seed+i)*7.3)*4;
+        ctx.beginPath();
+        ctx.moveTo(sx-4,sy);
+        ctx.lineTo(sx+4,sy);
+        ctx.lineTo(sx,sy-10);
+        ctx.closePath();
+        ctx.fill();
+    }
+    ctx.shadowBlur=8;
+    ctx.shadowColor='#ff2d2d';
+    ctx.fillStyle='#ff2d2d';
+    ctx.beginPath();
+    ctx.arc(x+w*0.32,y+h*0.45,3,0,Math.PI*2);
+    ctx.arc(x+w*0.68,y+h*0.45,3,0,Math.PI*2);
+    ctx.fill();
+    ctx.shadowBlur=0;
+    ctx.fillStyle='#1a0f22';
+    ctx.fillRect(x+w*0.25,y+h*0.6,w*0.5,h*0.15);
+    ctx.restore();
+}
+
+/* =========================================================
+   DRAGON
+========================================================= */
+
+function drawDragon(){
+    const flap=Math.sin(frameCount*0.15)*0.35;
+    const bob=Math.sin(frameCount*0.08)*4;
+    const cy=dragon.y+bob;
+    const bx=dragon.baseX;
+    ctx.save();
+
+    ctx.strokeStyle='#1f6b2f';
+    ctx.lineWidth=14;
+    ctx.lineCap='round';
+    ctx.beginPath();
+    ctx.moveTo(bx-20,cy+5);
+    ctx.quadraticCurveTo(
+        bx-60,
+        cy+30+Math.sin(frameCount*0.1)*10,
+        bx-90,
+        cy+10
+    );
+    ctx.stroke();
+
+    ctx.fillStyle='#184f22';
+    ctx.beginPath();
+    ctx.moveTo(bx+10,cy-10);
+    ctx.lineTo(bx-30,cy-70-flap*40);
+    ctx.lineTo(bx+35,cy-25);
+    ctx.closePath();
+    ctx.fill();
+
+    ctx.fillStyle='#2e8b3d';
+    ctx.beginPath();
+    ctx.ellipse(bx+5,cy,55,34,0,0,Math.PI*2);
+    ctx.fill();
+
+    ctx.fillStyle='#8fe0a3';
+    ctx.beginPath();
+    ctx.ellipse(bx+5,cy+14,40,16,0,0,Math.PI*2);
+    ctx.fill();
+
+    ctx.fillStyle='#3ea852';
+    ctx.beginPath();
+    ctx.moveTo(bx+20,cy-8);
+    ctx.lineTo(bx-10,cy-90-flap*50);
+    ctx.lineTo(bx+55,cy-20);
+    ctx.closePath();
+    ctx.fill();
+
+    ctx.strokeStyle='#2e8b3d';
+    ctx.lineWidth=20;
+    ctx.lineCap='round';
+    ctx.beginPath();
+    ctx.moveTo(bx+45,cy-15);
+    ctx.quadraticCurveTo(bx+90,cy-40,bx+120,cy-5);
+    ctx.stroke();
+
+    const headX=bx+120;
+    const headY=cy-5;
+
+    ctx.fillStyle='#2e8b3d';
+    ctx.beginPath();
+    ctx.ellipse(headX,headY,20,14,-0.2,0,Math.PI*2);
+    ctx.fill();
+
+    ctx.beginPath();
+    ctx.moveTo(headX+14,headY-6);
+    ctx.lineTo(headX+34,headY-2);
+    ctx.lineTo(headX+14,headY+8);
+    ctx.closePath();
+    ctx.fill();
+
+    ctx.fillStyle='#d9d9c8';
+    ctx.beginPath();
+    ctx.moveTo(headX-5,headY-12);
+    ctx.lineTo(headX-2,headY-26);
+    ctx.lineTo(headX+6,headY-13);
+    ctx.closePath();
+    ctx.fill();
+
+    ctx.beginPath();
+    ctx.moveTo(headX+6,headY-13);
+    ctx.lineTo(headX+12,headY-24);
+    ctx.lineTo(headX+14,headY-10);
+    ctx.closePath();
+    ctx.fill();
+
+    ctx.shadowBlur=8;
+    ctx.shadowColor='#ffcc00';
+    ctx.fillStyle='#ffcc00';
+    ctx.beginPath();
+    ctx.arc(headX+6,headY-4,3,0,Math.PI*2);
+    ctx.fill();
+
+    ctx.restore();
+}
+
+/* =========================================================
+   EXIT LIGHT
+========================================================= */
+
+function drawExitLight(){
+    if(score<EXIT_START_SCORE)return;
+
+    exitGlow+=0.05;
+
+    const pulse=(Math.sin(exitGlow)+1)/2;
+
+    const gradient=ctx.createLinearGradient(
+        exitX,
+        0,
+        exitX+EXIT_WIDTH,
+        0
+    );
+
+    gradient.addColorStop(0,"rgba(255,255,220,0)");
+    gradient.addColorStop(0.2,"rgba(255,255,230,0.35)");
+    gradient.addColorStop(0.45,"rgba(255,255,240,0.75)");
+    gradient.addColorStop(0.7,"rgba(255,255,250,0.95)");
+    gradient.addColorStop(1,"rgba(255,255,255,1)");
+
+    ctx.fillStyle=gradient;
+    ctx.fillRect(
+        exitX,
+        0,
+        EXIT_WIDTH,
+        canvas.height
+    );
+
+    const glowGradient=ctx.createLinearGradient(
+        exitX-100,
+        0,
+        exitX+80,
+        0
+    );
+
+    glowGradient.addColorStop(
+        0,
+        "rgba(255,255,220,0)"
+    );
+
+    glowGradient.addColorStop(
+        0.5,
+        `rgba(255,255,230,${0.12+pulse*0.1})`
+    );
+
+    glowGradient.addColorStop(
+        1,
+        "rgba(255,255,255,0)"
+    );
+
+    ctx.fillStyle=glowGradient;
+    ctx.fillRect(
+        exitX-100,
+        0,
+        180,
+        canvas.height
+    );
+
+    if(exitX<canvas.width){
+        ctx.fillStyle="rgba(255,255,255,1)";
+        ctx.fillRect(
+            exitX+EXIT_WIDTH,
+            0,
+            canvas.width-exitX-EXIT_WIDTH,
+            canvas.height
+        );
+    }
+
+    ctx.shadowBlur=35+pulse*20;
+    ctx.shadowColor="rgba(255,255,220,0.9)";
+    ctx.fillStyle="rgba(255,255,240,0.9)";
+    ctx.fillRect(
+        exitX,
+        0,
+        8,
+        canvas.height
+    );
+    ctx.shadowBlur=0;
+}
+
+/* =========================================================
+   FINAL FLASH
+========================================================= */
+
+function drawFinalFlash(){
+    if(!winFlashActive)return;
+
+    const elapsed=Date.now()-winFlashStart;
+
+    let progress=elapsed/FLASH_DURATION;
+
+    if(progress>1)progress=1;
+
+    let alpha;
+
+    if(progress<0.35){
+        alpha=progress/0.35;
+    }else if(progress<0.75){
+        alpha=1;
+    }else{
+        alpha=1-(progress-0.75)/0.25;
+    }
+
+    ctx.fillStyle=`rgba(255,255,255,${alpha})`;
+    ctx.fillRect(
+        0,
+        0,
+        canvas.width,
+        canvas.height
+    );
+
+    if(elapsed>=FLASH_DURATION){
+        winFlashActive=false;
+    }
+}
+
+/* =========================================================
+   DRAW
+========================================================= */
+
+function draw(){
+    const level=LEVELS[currentLevelIndex];
+
+    ctx.fillStyle=level.canvasBg;
+    ctx.fillRect(
+        0,
+        0,
+        canvas.width,
+        canvas.height
+    );
+
+    ctx.fillStyle='#3d3226';
+    ctx.fillRect(
+        0,
+        0,
+        canvas.width,
+        10
+    );
+
+    ctx.fillRect(
+        0,
+        canvas.height-10,
+        canvas.width,
+        10
+    );
+
+    drawDragon();
+
+    obstacles.forEach(obs=>{
+        if(obs.isTop){
+            drawStalactite(obs);
+        }else{
+            drawCaveMonster(obs);
+        }
+    });
+
+    drawExitLight();
+
+    drawKnight(player);
+
+    ctx.fillStyle="white";
+    ctx.font="20px Arial";
+    ctx.textAlign="left";
+    // ctx.fillText(
+    //     "Score: "+Math.floor(score),
+    //     20,
+    //     40
+    // );
+
+    if(score>=EXIT_START_SCORE&&!isGameOver){
+        ctx.fillStyle="rgba(255,255,255,0.9)";
+        ctx.font="18px Arial";
+        ctx.textAlign="center";
+        ctx.fillText(
+            "ทางออกอยู่ข้างหน้าแล้ว ( ｡•ㅅ•｡)~✧",
+            canvas.width/2,
+            35
+        );
+    }
+
+    /* =====================================================
+       WIN SCREEN
+    ===================================================== */
+
+    if(isGameOver&&isGameWon){
+
+        const elapsed=Date.now()-winFlashStart;
+
+        if(elapsed>FLASH_DURATION){
+
+            ctx.fillStyle="rgba(255,255,255,0.55)";
+            ctx.fillRect(
+                0,
+                0,
+                canvas.width,
+                canvas.height
+            );
+
+            ctx.fillStyle="#fff7b0";
+            ctx.font="40px Arial";
+            ctx.textAlign="center";
+            ctx.shadowBlur=20;
+            ctx.shadowColor="#ffffff";
+
+            ctx.fillText(
+                "คุณหนีมังกรสำเร็จ",
+                canvas.width/2,
+                canvas.height/2-20
+            );
+
+            ctx.shadowBlur=0;
+
+            ctx.font="20px Arial";
+
+            ctx.fillText(
+                "ด้วยฝีเท้าที่ว่องไวและร้ายกาจของคุณ ദ്ദി(˵ •̀ ᴗ - ˵ ) ✧",
+                canvas.width/2,
+                canvas.height/2+20
+            );
+
+            if(!victorySoundPlayed){
+                victorySoundPlayed=true;
+                playVictorySound();
+            }
+        }
+    }
+
+    /* =====================================================
+       LOSE SCREEN
+    ===================================================== */
+
+    if(isGameOver&&!isGameWon){
+
+        ctx.fillStyle="rgba(0,0,0,0.7)";
+        ctx.fillRect(
+            0,
+            0,
+            canvas.width,
+            canvas.height
+        );
+
+        ctx.fillStyle="white";
+        ctx.font="40px Arial";
+        ctx.textAlign="center";
+
+        ctx.fillText(
+            "คุณกลายเป็นอาหารเย็นของมังกร (° ˃̣̣̥⌓˂̣̣̥ )",
+            canvas.width/2,
+            canvas.height/2-20
+        );
+    }
+
+    /* =====================================================
+       RESTART MESSAGE
+    ===================================================== */
+
+    if(isGameOver){
+
+        const msLeft=
+            RESTART_DELAY-
+            (Date.now()-gameEndTime);
+
+        if(msLeft>0){
+
+            ctx.fillStyle="#888";
+            ctx.font="20px Arial";
+            ctx.textAlign="center";
+
+            ctx.fillText(
+                "ได้โปรดรอสักครู่ ("+
+                Math.ceil(msLeft/1000)+
+                ")",
+                canvas.width/2,
+                canvas.height/2+70
+            );
+
+        }else{
+
+            ctx.fillStyle="white";
+            ctx.font="20px Arial";
+            ctx.textAlign="center";
+
+            ctx.fillText(
+                "กด Spacebar หรือแตะหน้าจอเพื่อเริ่มใหม่",
+                canvas.width/2,
+                canvas.height/2+70
+            );
+        }
+    }
+
+    /* =====================================================
+       FLASH MUST BE LAST
+    ===================================================== */
+
+    if(winFlashActive){
+        drawFinalFlash();
+    }
+}
+
+/* =========================================================
+   GAME LOOP
+========================================================= */
+
+function gameLoop(){
+    update();
+    draw();
+    requestAnimationFrame(gameLoop);
+}
+
+initGame();
+gameLoop();
+</script>
+</body>
+</html>
